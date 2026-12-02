@@ -83,6 +83,29 @@ export interface FulfillmentHold {
   held: boolean; updated_at: string; queued: number; sending: number; failed: number; uncertain: number
 }
 
+export type OrderStatus = 'placed' | 'processing' | 'delivered' | 'rejected' | 'refunded'
+export interface AdminOrder {
+  id: string
+  phone_number: string
+  total_paid: number
+  agent_profit_at_purchase: number
+  sub_agent_profit_at_purchase: number
+  status: string
+  order_status: OrderStatus
+  fulfillment_dispatch: 'held' | 'sending' | 'sent' | 'failed' | 'uncertain' | null
+  created_at: string
+  delivered_at: string | null
+  order_refunds: {
+    amount: number | null
+    settlement_status: 'credited' | 'review'
+    state: 'refunded' | 'reprocessing' | 'reprocessed'
+    reprocess_note: string | null
+    reprocess_price: number | null
+    actual_reprocess_price: number | null
+  }[]
+  data_packages: { name: string; data_size: string; network: string } | null
+}
+
 export interface RangeInfo { period: Period; from: string; to: string; label: string; daysLabel: string; isFinished: boolean }
 export interface DailyPoint { date: string; orders: number; delivered: number; revenue: number; agentProfit: number; platformSales: number }
 export interface Summary {
@@ -183,8 +206,11 @@ export const adminApi = {
   rejectWithdrawal:   (id: string) => request<{ data: unknown }>(`/admin/withdrawals/${id}/reject`, json('PATCH')),
 
   // Transactions
-  getTransactions: (orderStatus?: string) =>
-    request<{ data: any[] }>(`/orders/admin/transactions${orderStatus ? `?order_status=${orderStatus}` : ''}`),
+  getTransactions: (orderStatus: OrderStatus, page: number, pageSize: number, search: string) => {
+    const params = new URLSearchParams({ order_status: orderStatus, page: String(page), pageSize: String(pageSize) })
+    if (search) params.set('search', search)
+    return request<{ data: AdminOrder[]; total: number; page: number; pageSize: number }>(`/orders/admin/transactions?${params}`)
+  },
   bulkUpdateStatus: (ids: string[], orderStatus: string) =>
     request<{ message: string; data: any[] }>('/orders/admin/bulk-status', json('PATCH', { ids, orderStatus })),
 

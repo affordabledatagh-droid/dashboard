@@ -1,33 +1,11 @@
 'use client'
 
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState } from 'react'
 import { COLORS, NETWORK_COLORS } from '@/lib/constants/colors'
-import { adminApi } from '@/lib/utils/adminApi'
+import { adminApi, type AdminOrder as Transaction, type OrderStatus } from '@/lib/utils/adminApi'
 
-type OrderStatus = 'placed' | 'processing' | 'delivered' | 'rejected' | 'refunded'
 type TabFilter   = OrderStatus
-
-interface Transaction {
-  id: string
-  phone_number: string
-  total_paid: number
-  agent_profit_at_purchase: number
-  sub_agent_profit_at_purchase: number
-  status: string
-  order_status: OrderStatus
-  fulfillment_dispatch: 'held' | 'sending' | 'sent' | 'failed' | 'uncertain' | null
-  created_at: string
-  delivered_at: string | null
-  order_refunds: {
-    amount: number | null
-    settlement_status: 'credited' | 'review'
-    state: 'refunded' | 'reprocessing' | 'reprocessed'
-    reprocess_note: string | null
-    reprocess_price: number | null
-    actual_reprocess_price: number | null
-  }[]
-  data_packages: { name: string; data_size: string; network: string } | null
-}
+const PAGE_SIZE = 50
 
 const STATUS_STYLE: Record<OrderStatus, { bg: string; color: string }> = {
   placed:     { bg: '#3b82f615', color: '#3b82f6' },
@@ -116,6 +94,10 @@ export default function PurchasesPage() {
   const [loading,       setLoading]       = useState(true)
   const [acting,        setActing]        = useState(false)
   const [search,        setSearch]        = useState('')
+  const [query,         setQuery]         = useState('')
+  const [page,          setPage]          = useState(1)
+  const [total,         setTotal]         = useState(0)
+  const [refresh,       setRefresh]       = useState(0)
   const [toast,         setToast]         = useState<{ msg: string; ok: boolean } | null>(null)
   const [exportedPaste, setExportedPaste] = useState<string | null>(null)
 
@@ -124,37 +106,44 @@ export default function PurchasesPage() {
     setTimeout(() => setToast(null), 3500)
   }
 
-  const load = async (orderStatus: TabFilter) => {
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setPage(1)
+      setQuery(search.trim())
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  useEffect(() => {
+    let active = true
     setLoading(true)
-    setSearch('')
-    setExportedPaste(null)
-    try {
-      const { data } = await adminApi.getTransactions(orderStatus)
+    adminApi.getTransactions(tab, page, PAGE_SIZE, query).then(({ data, total: count }) => {
+      if (!active) return
+      const lastPage = Math.max(1, Math.ceil(count / PAGE_SIZE))
+      if (page > lastPage) {
+        setPage(lastPage)
+        return
+      }
       setTransactions(data)
-    } catch (err: any) {
-      showToast(err.message, false)
-    } finally {
+      setTotal(count)
       setLoading(false)
-    }
-  }
-
-  useEffect(() => { load(tab) }, [tab])
-
-  const filtered = useMemo(() => {
-    if (!search.trim()) return transactions
-    const q = search.toLowerCase()
-    return transactions.filter(tx =>
-      tx.phone_number?.toLowerCase().includes(q) ||
-      tx.data_packages?.name?.toLowerCase().includes(q) ||
-      tx.data_packages?.network?.toLowerCase().includes(q)
-    )
-  }, [transactions, search])
+    }).catch((err: unknown) => {
+      if (!active) return
+      setTransactions([])
+      setTotal(0)
+      setLoading(false)
+      showToast(err instanceof Error ? err.message : 'Could not load orders', false)
+    })
+    return () => { active = false }
+  }, [tab, page, query, refresh])
 
   const protectedOrders = transactions.some(tx =>
     tx.fulfillment_dispatch && tx.fulfillment_dispatch !== 'sent')
+  const busy = acting || loading || search.trim() !== query
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   const handleExportAndProcess = async () => {
-    if (!transactions.length || protectedOrders) return
+    if (busy || !transactions.length || protectedOrders) return
     setActing(true)
     try {
       // 1. Download grouped export file
@@ -165,7 +154,8 @@ export default function PurchasesPage() {
       const ids = transactions.map(tx => tx.id)
       await adminApi.bulkUpdateStatus(ids, 'processing')
       showToast(`Exported ${ids.length} orders and moved to Processing`)
-      setTransactions([])
+      setLoading(true)
+      setRefresh(value => value + 1)
     } catch (err: any) {
       showToast(err.message, false)
     } finally {
@@ -174,13 +164,14 @@ export default function PurchasesPage() {
   }
 
   const handleMarkAllDelivered = async () => {
-    if (!transactions.length) return
+    if (busy || !transactions.length) return
     setActing(true)
     try {
       const ids = transactions.map(tx => tx.id)
       await adminApi.bulkUpdateStatus(ids, 'delivered')
       showToast(`${ids.length} orders marked as Delivered`)
-      setTransactions([])
+      setLoading(true)
+      setRefresh(value => value + 1)
     } catch (err: any) {
       showToast(err.message, false)
     } finally {
@@ -198,7 +189,7 @@ export default function PurchasesPage() {
 
   const ActionButton = () => {
     if (tab === 'placed') {
-      const disabled = acting || transactions.length === 0 || protectedOrders
+      const disabled = busy || transactions.length === 0 || protectedOrders
       return (
         <button onClick={handleExportAndProcess} disabled={disabled} style={{
           padding: '10px 18px', borderRadius: '8px', border: 'none',
@@ -207,12 +198,12 @@ export default function PurchasesPage() {
           fontSize: '13px', fontWeight: 600,
           cursor: disabled ? 'not-allowed' : 'pointer',
         }}>
-          {acting ? 'Exporting...' : `Export & Mark Processing (${transactions.length})`}
+          {acting ? 'Exporting...' : `Export & Mark Processing — This Page (${transactions.length})`}
         </button>
       )
     }
     if (tab === 'processing') {
-      const disabled = acting || transactions.length === 0
+      const disabled = busy || transactions.length === 0
       return (
         <button onClick={handleMarkAllDelivered} disabled={disabled} style={{
           padding: '10px 18px', borderRadius: '8px', border: 'none',
@@ -221,7 +212,7 @@ export default function PurchasesPage() {
           fontSize: '13px', fontWeight: 700,
           cursor: disabled ? 'not-allowed' : 'pointer',
         }}>
-          {acting ? 'Updating...' : `✓ Mark All Delivered (${transactions.length})`}
+          {acting ? 'Updating...' : `✓ Mark This Page Delivered (${transactions.length})`}
         </button>
       )
     }
@@ -249,7 +240,7 @@ export default function PurchasesPage() {
         <div>
           <h1 style={{ fontSize: 'clamp(22px, 4vw, 28px)', fontWeight: 800, color: COLORS.white, marginBottom: '6px' }}>Orders</h1>
           <p style={{ fontSize: '14px', color: COLORS.muted }}>
-            {filtered.length} {tab} order{filtered.length !== 1 ? 's' : ''}
+            {total} {tab} order{total !== 1 ? 's' : ''}{query ? ' matching your search' : ''}
           </p>
         </div>
         <ActionButton />
@@ -299,7 +290,15 @@ export default function PurchasesPage() {
       {/* Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '20px' }}>
         {TABS.map(t => (
-          <button key={t.key} onClick={() => setTab(t.key)} style={{
+          <button key={t.key} disabled={acting} onClick={() => {
+            if (t.key === tab) return
+            setLoading(true)
+            setTab(t.key)
+            setPage(1)
+            setSearch('')
+            setQuery('')
+            setExportedPaste(null)
+          }} style={{
             padding: '8px 18px', borderRadius: '8px', fontWeight: 600, fontSize: '13px',
             cursor: 'pointer', transition: 'all 0.18s',
             background: tab === t.key ? STATUS_STYLE[t.key].bg : COLORS.surface,
@@ -317,7 +316,9 @@ export default function PurchasesPage() {
           type="text"
           placeholder="Search by phone, package or network..."
           value={search}
-          onChange={e => setSearch(e.target.value)}
+          disabled={acting}
+          maxLength={100}
+          onChange={e => { setSearch(e.target.value); setExportedPaste(null) }}
           style={{
             width: '100%', padding: '10px 14px', boxSizing: 'border-box',
             background: COLORS.surface, border: `1px solid ${COLORS.border}`,
@@ -330,7 +331,7 @@ export default function PurchasesPage() {
       <div style={{ background: COLORS.surface, border: `1.5px solid ${COLORS.border}`, borderRadius: '14px', overflow: 'hidden' }}>
         {loading ? (
           <p style={{ color: COLORS.muted, textAlign: 'center', padding: '48px 0' }}>Loading...</p>
-        ) : filtered.length === 0 ? (
+        ) : transactions.length === 0 ? (
           <p style={{ color: COLORS.muted, textAlign: 'center', padding: '48px 0' }}>
             {search ? 'No results match your search.' : `No ${tab} orders.`}
           </p>
@@ -349,7 +350,7 @@ export default function PurchasesPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((tx, i) => (
+                {transactions.map((tx, i) => (
                   <tr key={tx.id}
                     style={{ background: i % 2 === 0 ? 'transparent' : `${COLORS.border}18`, transition: 'background 0.15s' }}
                     onMouseEnter={e => (e.currentTarget.style.background = `${COLORS.blue}10`)}
@@ -400,6 +401,13 @@ export default function PurchasesPage() {
             </table>
           </div>
         )}
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginTop: '16px', color: COLORS.muted, fontSize: '13px' }}>
+        <span>Page {page} of {pageCount} · {transactions.length} shown</span>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button disabled={busy || page <= 1} onClick={() => { setLoading(true); setPage(value => value - 1); setExportedPaste(null) }}>Previous</button>
+          <button disabled={busy || page >= pageCount} onClick={() => { setLoading(true); setPage(value => value + 1); setExportedPaste(null) }}>Next</button>
+        </div>
       </div>
     </div>
   )
