@@ -4,8 +4,8 @@ import { useEffect, useState, useMemo } from 'react'
 import { COLORS, NETWORK_COLORS } from '@/lib/constants/colors'
 import { adminApi } from '@/lib/utils/adminApi'
 
-type OrderStatus = 'placed' | 'processing' | 'delivered'
-type TabFilter   = 'placed' | 'processing' | 'delivered'
+type OrderStatus = 'placed' | 'processing' | 'delivered' | 'rejected' | 'refunded'
+type TabFilter   = OrderStatus
 
 interface Transaction {
   id: string
@@ -18,6 +18,14 @@ interface Transaction {
   fulfillment_dispatch: 'held' | 'sending' | 'sent' | 'failed' | 'uncertain' | null
   created_at: string
   delivered_at: string | null
+  order_refunds: {
+    amount: number | null
+    settlement_status: 'credited' | 'review'
+    state: 'refunded' | 'reprocessing' | 'reprocessed'
+    reprocess_note: string | null
+    reprocess_price: number | null
+    actual_reprocess_price: number | null
+  }[]
   data_packages: { name: string; data_size: string; network: string } | null
 }
 
@@ -25,6 +33,8 @@ const STATUS_STYLE: Record<OrderStatus, { bg: string; color: string }> = {
   placed:     { bg: '#3b82f615', color: '#3b82f6' },
   processing: { bg: '#f5c40018', color: '#f5c400' },
   delivered:  { bg: '#22c55e18', color: '#22c55e' },
+  rejected:   { bg: '#ef444418', color: '#ef4444' },
+  refunded:   { bg: '#ef444418', color: '#ef4444' },
 }
 
 function OrderBadge({ status }: { status: OrderStatus }) {
@@ -182,6 +192,8 @@ export default function PurchasesPage() {
     { key: 'placed',     label: 'Placed'     },
     { key: 'processing', label: 'Processing' },
     { key: 'delivered',  label: 'Delivered'  },
+    { key: 'rejected',   label: 'Rejected'   },
+    { key: 'refunded',   label: 'Refunded'   },
   ]
 
   const ActionButton = () => {
@@ -285,7 +297,7 @@ export default function PurchasesPage() {
       )}
 
       {/* Tabs */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '20px' }}>
         {TABS.map(t => (
           <button key={t.key} onClick={() => setTab(t.key)} style={{
             padding: '8px 18px', borderRadius: '8px', fontWeight: 600, fontSize: '13px',
@@ -363,6 +375,19 @@ export default function PurchasesPage() {
                     </td>
                     <td style={{ padding: '12px 14px', borderBottom: `1px solid ${COLORS.border}` }}>
                       <OrderBadge status={tx.order_status} />
+                      {tx.order_status === 'refunded' && (
+                        <div style={{ color: COLORS.muted, fontSize: 11, marginTop: 4 }}>
+                          {tx.order_refunds?.find(refund => refund.state === 'refunded')?.settlement_status === 'credited'
+                            ? `Wallet credited GH₵${Number(tx.order_refunds.find(refund => refund.state === 'refunded')?.amount).toFixed(2)}`
+                            : 'Wallet credit requires review'}
+                        </div>
+                      )}
+                      {tx.order_refunds?.filter(refund => refund.reprocess_note).map((refund, index) => (
+                        <div key={index} style={{ color: COLORS.yellow, fontSize: 11, marginTop: 4 }}>
+                          {refund.reprocess_note}
+                          {refund.actual_reprocess_price != null && ` (approved GH₵${Number(refund.reprocess_price).toFixed(2)}, provider GH₵${Number(refund.actual_reprocess_price).toFixed(2)})`}
+                        </div>
+                      ))}
                       {tx.fulfillment_dispatch && tx.fulfillment_dispatch !== 'sent' && (
                         <div style={{ color: COLORS.yellow, fontSize: 11, marginTop: 4 }}>
                           {tx.fulfillment_dispatch === 'held' ? 'Held for release' : `Fulfillment: ${tx.fulfillment_dispatch}`}
