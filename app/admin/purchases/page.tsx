@@ -59,11 +59,6 @@ function refundStatus(tx: Transaction, refund: Transaction['order_refunds'][numb
   return credited > 0 ? `${detail} · GH₵${credited.toFixed(2)} already credited` : detail
 }
 
-function gbValue(dataSize: string | undefined): number {
-  if (!dataSize) return 0
-  return parseFloat(dataSize) || 0
-}
-
 /**
  * Normalise any Ghanaian phone number to 0XXXXXXXXX (10 digits, no spaces).
  *   +233 54 23 54432  → 0542354432
@@ -77,37 +72,6 @@ function normalisePhone(raw: string): string {
   return '0' + digits
 }
 
-function buildExportText(rows: Transaction[]): string {
-  const groups: Record<string, Transaction[]> = {}
-  for (const tx of rows) {
-    const net = tx.data_packages?.network ?? 'Unknown'
-    if (!groups[net]) groups[net] = []
-    groups[net].push(tx)
-  }
-  return Object.entries(groups)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([network, txs]) => {
-      const lines = txs.map(tx => `${normalisePhone(tx.phone_number)} ${gbValue(tx.data_packages?.data_size)}`).join('\n')
-      return `=== ${network} ===\n${lines}`
-    })
-    .join('\n\n')
-}
-
-/** Flat "PHONE GB" lines — ready to paste into PurchaseTab's textarea */
-function buildPasteText(rows: Transaction[]): string {
-  return rows
-    .map(tx => `${normalisePhone(tx.phone_number)} ${gbValue(tx.data_packages?.data_size)}`)
-    .join('\n')
-}
-
-function downloadText(content: string, filename: string) {
-  const blob = new Blob([content], { type: 'text/plain' })
-  const url  = URL.createObjectURL(blob)
-  const a    = document.createElement('a')
-  a.href = url; a.download = filename; a.click()
-  URL.revokeObjectURL(url)
-}
-
 export default function PurchasesPage() {
   const [tab,           setTab]           = useState<TabFilter>('placed')
   const [transactions,  setTransactions]  = useState<Transaction[]>([])
@@ -119,7 +83,6 @@ export default function PurchasesPage() {
   const [total,         setTotal]         = useState(0)
   const [refresh,       setRefresh]       = useState(0)
   const [toast,         setToast]         = useState<{ msg: string; ok: boolean } | null>(null)
-  const [exportedPaste, setExportedPaste] = useState<string | null>(null)
   const [review,        setReview]        = useState<{ tx: Transaction; refund: Transaction['order_refunds'][number] } | null>(null)
   const [reviewQuote,   setReviewQuote]   = useState<{ total: number; alreadyCredited: number; remaining: number; parentRemaining: number } | null>(null)
 
@@ -159,8 +122,6 @@ export default function PurchasesPage() {
     return () => { active = false }
   }, [tab, page, query, refresh])
 
-  const protectedOrders = transactions.some(tx =>
-    tx.fulfillment_dispatch && tx.fulfillment_dispatch !== 'sent')
   const busy = acting || loading || search.trim() !== query
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
@@ -204,37 +165,20 @@ export default function PurchasesPage() {
 
   const sendOrder = async (tx: Transaction) => {
     if (busy) return
-    if (!window.confirm(`Send this order to Mhany for ${tx.phone_number}?\n\nConfirm it has not already been submitted. If the network is held, it will remain queued.`)) return
+    const uncertain = tx.fulfillment_dispatch === 'uncertain'
+    const warning = uncertain
+      ? 'The previous attempt may have reached Mhany. Resending may cause a duplicate charge or delivery. Confirm you checked Mhany and this order was not submitted.'
+      : 'Confirm this order has not already been submitted.'
+    if (!window.confirm(`Send this order to Mhany for ${tx.phone_number}?\n\n${warning}\n\nNetwork holds still apply.`)) return
     setActing(true)
     try {
-      const { message } = await adminApi.sendOrder(tx.id)
+      const { message } = await adminApi.sendOrder(tx.id, uncertain)
       showToast(message)
     } catch (error: unknown) {
       showToast(error instanceof Error ? error.message : 'Could not confirm submission. Check Mhany before retrying.', false)
     } finally {
       setLoading(true)
       setRefresh(value => value + 1)
-      setActing(false)
-    }
-  }
-
-  const handleExportAndProcess = async () => {
-    if (busy || !transactions.length || protectedOrders) return
-    setActing(true)
-    try {
-      // 1. Download grouped export file
-      downloadText(buildExportText(transactions), `orders-placed-${new Date().toISOString().slice(0, 10)}.txt`)
-      // 2. Build paste-ready text and show it in the copy box
-      setExportedPaste(buildPasteText(transactions))
-      // 3. Move all to processing
-      const ids = transactions.map(tx => tx.id)
-      await adminApi.bulkUpdateStatus(ids, 'processing')
-      showToast(`Exported ${ids.length} orders and moved to Processing`)
-      setLoading(true)
-      setRefresh(value => value + 1)
-    } catch (err: any) {
-      showToast(err.message, false)
-    } finally {
       setActing(false)
     }
   }
@@ -264,20 +208,6 @@ export default function PurchasesPage() {
   ]
 
   const ActionButton = () => {
-    if (tab === 'placed') {
-      const disabled = busy || transactions.length === 0 || protectedOrders
-      return (
-        <button onClick={handleExportAndProcess} disabled={disabled} style={{
-          padding: '10px 18px', borderRadius: '8px', border: 'none',
-          background: disabled ? COLORS.surface : COLORS.blue,
-          color: disabled ? COLORS.muted : COLORS.white,
-          fontSize: '13px', fontWeight: 600,
-          cursor: disabled ? 'not-allowed' : 'pointer',
-        }}>
-          {acting ? 'Exporting...' : `Export & Mark Processing — This Page (${transactions.length})`}
-        </button>
-      )
-    }
     if (tab === 'processing') {
       const disabled = busy || transactions.length === 0
       return (
@@ -356,47 +286,6 @@ export default function PurchasesPage() {
         <ActionButton />
       </div>
 
-      {/* ── Paste-ready export box ── */}
-      {exportedPaste && (
-        <div style={{
-          marginBottom: '24px', padding: '16px',
-          background: '#22c55e0a', border: '1.5px solid #22c55e40', borderRadius: '12px',
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
-            <div>
-              <p style={{ fontSize: '13px', fontWeight: 700, color: '#22c55e', margin: 0 }}>
-                ✅ Ready to paste into Bulk Purchase
-              </p>
-              <p style={{ fontSize: '11px', color: COLORS.muted, margin: '3px 0 0' }}>
-                All numbers normalised to 0XXXXXXXXX · Copy and paste into the Bulk Purchase tab
-              </p>
-            </div>
-            <button
-              onClick={() => { navigator.clipboard.writeText(exportedPaste!); showToast('Copied to clipboard!') }}
-              style={{
-                padding: '8px 16px', borderRadius: '8px', border: 'none',
-                background: '#22c55e', color: '#0f1013',
-                fontSize: '12px', fontWeight: 700, cursor: 'pointer',
-              }}
-            >
-              Copy All
-            </button>
-          </div>
-          <textarea
-            readOnly
-            value={exportedPaste}
-            rows={Math.min(exportedPaste.split('\n').length + 1, 12)}
-            style={{
-              width: '100%', boxSizing: 'border-box',
-              background: '#0f1013', border: `1px solid ${COLORS.border}`,
-              borderRadius: '8px', padding: '10px 12px',
-              color: COLORS.white, fontFamily: 'monospace', fontSize: '12px',
-              resize: 'vertical', lineHeight: 1.8, outline: 'none',
-            }}
-          />
-        </div>
-      )}
-
       {/* Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '20px' }}>
         {TABS.map(t => (
@@ -407,7 +296,6 @@ export default function PurchasesPage() {
             setPage(1)
             setSearch('')
             setQuery('')
-            setExportedPaste(null)
           }} style={{
             padding: '8px 18px', borderRadius: '8px', fontWeight: 600, fontSize: '13px',
             cursor: 'pointer', transition: 'all 0.18s',
@@ -428,7 +316,7 @@ export default function PurchasesPage() {
           value={search}
           disabled={acting}
           maxLength={100}
-          onChange={e => { setSearch(e.target.value); setExportedPaste(null) }}
+          onChange={e => setSearch(e.target.value)}
           style={{
             width: '100%', padding: '10px 14px', boxSizing: 'border-box',
             background: COLORS.surface, border: `1px solid ${COLORS.border}`,
@@ -464,7 +352,7 @@ export default function PurchasesPage() {
                 {transactions.map((tx, i) => {
                   const currentRefund = tx.order_refunds?.find(refund => refund.state === 'refunded' && refund.provider_order_id === tx.mhany_order_id)
                   const eligible = Date.parse(tx.created_at) >= Date.parse('2026-11-20T00:00:00Z') && (tx.sub_agent_id || tx.agent_id)
-                  const sendBlocked = !!tx.mhany_order_id || ['sending', 'sent', 'uncertain'].includes(tx.fulfillment_dispatch ?? '')
+                  const sendBlocked = !!tx.mhany_order_id || ['sending', 'sent'].includes(tx.fulfillment_dispatch ?? '')
                   return (
                   <tr key={tx.id}
                     style={{ background: i % 2 === 0 ? 'transparent' : `${COLORS.border}18`, transition: 'background 0.15s' }}
@@ -546,8 +434,8 @@ export default function PurchasesPage() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginTop: '16px', color: COLORS.muted, fontSize: '13px' }}>
         <span>Page {page} of {pageCount} · {transactions.length} shown</span>
         <div style={{ display: 'flex', gap: '8px' }}>
-          <button disabled={busy || page <= 1} onClick={() => { setLoading(true); setPage(value => value - 1); setExportedPaste(null) }}>Previous</button>
-          <button disabled={busy || page >= pageCount} onClick={() => { setLoading(true); setPage(value => value + 1); setExportedPaste(null) }}>Next</button>
+          <button disabled={busy || page <= 1} onClick={() => { setLoading(true); setPage(value => value - 1) }}>Previous</button>
+          <button disabled={busy || page >= pageCount} onClick={() => { setLoading(true); setPage(value => value + 1) }}>Next</button>
         </div>
       </div>
     </div>
