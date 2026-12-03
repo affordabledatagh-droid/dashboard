@@ -100,6 +100,10 @@ export default function PurchasesPage() {
   const [refresh,       setRefresh]       = useState(0)
   const [toast,         setToast]         = useState<{ msg: string; ok: boolean } | null>(null)
   const [exportedPaste, setExportedPaste] = useState<string | null>(null)
+  const [review,        setReview]        = useState<{ tx: Transaction; refund: Transaction['order_refunds'][number] } | null>(null)
+  const [reviewQuote,   setReviewQuote]   = useState<{ total: number; alreadyCredited: number; remaining: number; parentRemaining: number } | null>(null)
+  const [reviewNote,    setReviewNote]    = useState('')
+  const [verified,      setVerified]      = useState(false)
 
   const showToast = (msg: string, ok = true) => {
     setToast({ msg, ok })
@@ -141,6 +145,49 @@ export default function PurchasesPage() {
     tx.fulfillment_dispatch && tx.fulfillment_dispatch !== 'sent')
   const busy = acting || loading || search.trim() !== query
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  const openReview = async (tx: Transaction, refund: Transaction['order_refunds'][number]) => {
+    if (acting) return
+    setActing(true)
+    try {
+      const { data } = await adminApi.refundQuote(tx.id, refund.id)
+      setReviewQuote(data)
+      setReview({ tx, refund })
+      setReviewNote('')
+      setVerified(false)
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not calculate the refund.', false)
+    } finally {
+      setActing(false)
+    }
+  }
+
+  const resolveReview = async () => {
+    if (!review || !reviewQuote || acting) return
+    const { remaining, parentRemaining } = reviewQuote
+    if (!Number.isFinite(remaining) || remaining < 0 || !Number.isFinite(parentRemaining)
+      || parentRemaining < 0 || reviewNote.trim().length < 10 || !verified) {
+      showToast('Check the refund amounts and provide a confirmation note.', false)
+      return
+    }
+    const sellerId = review.tx.sub_agent_id ?? review.tx.agent_id
+    const effect = `Credit GH₵${remaining.toFixed(2)} to seller ${sellerId}'s wallet and deduct GH₵${parentRemaining.toFixed(2)} from the parent agent?`
+    if (!window.confirm(`${effect}\n\nOrder ${review.tx.id}\nMhany order ${review.refund.provider_order_id}`)) return
+    setActing(true)
+    try {
+      const { message } = await adminApi.resolveRefund(review.tx.id, review.refund.id, {
+        note: reviewNote.trim(), remaining, parentRemaining,
+      })
+      setReview(null)
+      setLoading(true)
+      setRefresh(value => value + 1)
+      showToast(message)
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? `${error.message} Refresh and check the order before retrying.` : 'Could not confirm the resolution. Refresh and check the order.', false)
+    } finally {
+      setActing(false)
+    }
+  }
 
   const handleExportAndProcess = async () => {
     if (busy || !transactions.length || protectedOrders) return
@@ -232,6 +279,46 @@ export default function PurchasesPage() {
           fontSize: '13px', fontWeight: 600,
         }}>
           {toast.msg}
+        </div>
+      )}
+
+      {review && reviewQuote && (
+        <div role="dialog" aria-modal="true" aria-labelledby="refund-review-title" style={{
+          position: 'fixed', inset: 0, zIndex: 9000, background: '#000b',
+          display: 'flex', justifyContent: 'center', alignItems: 'center', padding: 16,
+        }}>
+          <div style={{ background: COLORS.surface, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 24, width: '100%', maxWidth: 520, maxHeight: '90vh', overflowY: 'auto', color: COLORS.white }}>
+            <h2 id="refund-review-title" style={{ fontSize: 20, margin: '0 0 12px' }}>Refund seller</h2>
+            <p style={{ color: COLORS.muted, fontSize: 13 }}>
+              The amount excludes payment fees and the seller&apos;s profit already credited. Previous recorded refund credits are deducted.
+            </p>
+            <p style={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+              Order: {review.tx.id}<br />
+              Mhany order: {review.refund.provider_order_id}<br />
+              Seller: {review.tx.sub_agent_id
+                ? `${review.tx.sub_agents?.shop_name ?? 'Sub-agent'} (${review.tx.sub_agent_id})${review.tx.sub_agents?.promoted_at ? ' — promoted agent wallet' : ' — sub-agent wallet'}`
+                : `${review.tx.agents?.shop_name ?? review.tx.agents?.full_name ?? 'Agent'} (${review.tx.agent_id}) — agent wallet`}
+            </p>
+            <p style={{ fontSize: 13 }}>
+              Previously credited: GH₵{Number(reviewQuote.alreadyCredited).toFixed(2)}<br />
+              Seller wallet credit: GH₵{Number(reviewQuote.remaining).toFixed(2)}<br />
+              Parent wallet deduction: GH₵{Number(reviewQuote.parentRemaining).toFixed(2)}
+            </p>
+            <label style={{ display: 'block', marginTop: 16, fontSize: 13 }}>
+              Confirmation note (at least 10 characters)
+              <textarea value={reviewNote} onChange={event => setReviewNote(event.target.value)} maxLength={500} disabled={acting} rows={3}
+                placeholder="Record the reason for this refund"
+                style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: 10, background: COLORS.bg, color: COLORS.white, border: `1px solid ${COLORS.border}`, borderRadius: 8 }} />
+            </label>
+            <label style={{ display: 'flex', gap: 8, marginTop: 16, fontSize: 13 }}>
+              <input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} disabled={acting} />
+              I confirmed Mhany refunded this order and the seller received their original profit.
+            </label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 20 }}>
+              <button type="button" disabled={acting || !verified} onClick={resolveReview}>Refund seller</button>
+              <button type="button" disabled={acting} onClick={() => setReview(null)}>Cancel</button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -379,14 +466,26 @@ export default function PurchasesPage() {
                       {tx.order_status === 'refunded' && (
                         <div style={{ color: COLORS.muted, fontSize: 11, marginTop: 4 }}>
                           {tx.order_refunds?.find(refund => refund.state === 'refunded')?.settlement_status === 'credited'
-                            ? `Wallet credited GH₵${Number(tx.order_refunds.find(refund => refund.state === 'refunded')?.amount).toFixed(2)}`
-                            : 'Wallet credit requires review'}
+                            ? `${tx.order_refunds.find(refund => refund.state === 'refunded')?.resolution_action === 'already_credited' ? 'Previously credited' : 'Wallet credited'} GH₵${Number(tx.order_refunds.find(refund => refund.state === 'refunded')?.amount).toFixed(2)}`
+                            : tx.order_refunds?.some(refund => refund.state === 'refunded' && refund.provider_order_id === tx.mhany_order_id)
+                              ? 'Refund awaiting completion'
+                              : 'Refund record unavailable; contact support'}
                         </div>
                       )}
+                      {tx.order_status === 'refunded' && Date.parse(tx.created_at) >= Date.parse('2026-11-24T00:00:00Z') && (tx.sub_agent_id || tx.agent_id) && tx.order_refunds?.filter(refund => refund.state === 'refunded' && refund.settlement_status === 'review' && refund.provider_order_id === tx.mhany_order_id).map(refund => (
+                        <button key={refund.id} type="button" disabled={busy} onClick={() => openReview(tx, refund)} style={{ marginTop: 6 }}>
+                          Refund seller
+                        </button>
+                      ))}
+                      {tx.order_refunds?.filter(refund => refund.resolved_at).map(refund => (
+                        <div key={refund.id} style={{ color: COLORS.muted, fontSize: 11, marginTop: 4, overflowWrap: 'anywhere' }}>
+                          Reviewed by {refund.resolved_by} on {formatDate(refund.resolved_at!)}: {refund.resolution_note}
+                        </div>
+                      ))}
                       {tx.order_refunds?.filter(refund => refund.reprocess_note).map((refund, index) => (
                         <div key={index} style={{ color: COLORS.yellow, fontSize: 11, marginTop: 4 }}>
                           {refund.reprocess_note}
-                          {refund.actual_reprocess_price != null && ` (approved GH₵${Number(refund.reprocess_price).toFixed(2)}, provider GH₵${Number(refund.actual_reprocess_price).toFixed(2)})`}
+                          {refund.actual_reprocess_price != null && ` (provider quote GH₵${Number(refund.reprocess_provider_price).toFixed(2)}, provider charge GH₵${Number(refund.actual_reprocess_price).toFixed(2)})`}
                         </div>
                       ))}
                       {tx.fulfillment_dispatch && tx.fulfillment_dispatch !== 'sent' && (

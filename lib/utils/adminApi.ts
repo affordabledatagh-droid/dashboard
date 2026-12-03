@@ -88,22 +88,41 @@ export interface AdminOrder {
   id: string
   phone_number: string
   total_paid: number
+  payment_method: 'wallet' | 'paystack' | 'shapshapp'
+  agent_id: string | null
+  sub_agent_id: string | null
+  mhany_order_id: string | null
   agent_profit_at_purchase: number
   sub_agent_profit_at_purchase: number
+  refund_base_price: number | null
+  refund_parent_profit: number | null
   status: string
   order_status: OrderStatus
   fulfillment_dispatch: 'held' | 'sending' | 'sent' | 'failed' | 'uncertain' | null
   created_at: string
   delivered_at: string | null
   order_refunds: {
+    id: string
+    provider_order_id: string
     amount: number | null
     settlement_status: 'credited' | 'review'
     state: 'refunded' | 'reprocessing' | 'reprocessed'
     reprocess_note: string | null
     reprocess_price: number | null
     actual_reprocess_price: number | null
+    reprocess_provider_price: number | null
+    provider_amount: number | null
+    credited_amount: number
+    parent_profit_reversed: number
+    review_reason: string | null
+    resolution_action: 'credit' | 'already_credited' | null
+    resolved_by: string | null
+    resolution_note: string | null
+    resolved_at: string | null
   }[]
   data_packages: { name: string; data_size: string; network: string } | null
+  agents: { id: string; full_name: string | null; shop_name: string | null } | null
+  sub_agents: { id: string; shop_name: string | null; promoted_at: string | null } | null
 }
 
 export interface RangeInfo { period: Period; from: string; to: string; label: string; daysLabel: string; isFinished: boolean }
@@ -211,6 +230,15 @@ export const adminApi = {
     if (search) params.set('search', search)
     return request<{ data: AdminOrder[]; total: number; page: number; pageSize: number }>(`/orders/admin/transactions?${params}`)
   },
+  refundQuote: (transactionId: string, refundId: string) => request<{
+    data: { total: number; alreadyCredited: number; remaining: number; parentRemaining: number }
+  }>(`/orders/admin/transactions/${encodeURIComponent(transactionId)}/refunds/${encodeURIComponent(refundId)}/quote`),
+  resolveRefund: (transactionId: string, refundId: string, body: {
+    note: string; remaining: number; parentRemaining: number
+  }) => request<{ message: string }>(
+    `/orders/admin/transactions/${encodeURIComponent(transactionId)}/refunds/${encodeURIComponent(refundId)}/resolve`,
+    json('POST', body),
+  ),
   bulkUpdateStatus: (ids: string[], orderStatus: string) =>
     request<{ message: string; data: any[] }>('/orders/admin/bulk-status', json('PATCH', { ids, orderStatus })),
 
