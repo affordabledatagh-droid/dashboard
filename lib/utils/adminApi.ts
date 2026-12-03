@@ -234,7 +234,7 @@ export const adminApi = {
     data: { total: number; alreadyCredited: number; remaining: number; parentRemaining: number }
   }>(`/orders/admin/transactions/${encodeURIComponent(transactionId)}/refunds/${encodeURIComponent(refundId)}/quote`),
   resolveRefund: (transactionId: string, refundId: string, body: {
-    note: string; remaining: number; parentRemaining: number
+    remaining: number; parentRemaining: number
   }) => request<{ message: string }>(
     `/orders/admin/transactions/${encodeURIComponent(transactionId)}/refunds/${encodeURIComponent(refundId)}/resolve`,
     json('POST', body),

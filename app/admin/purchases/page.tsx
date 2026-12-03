@@ -45,8 +45,8 @@ function refundStatus(tx: Transaction, refund: Transaction['order_refunds'][numb
     const label = refund.resolution_action === 'already_credited' ? 'Previously credited' : 'Wallet credited'
     return `${label} GH₵${Number(refund.amount).toFixed(2)}`
   }
-  if (Date.parse(tx.created_at) < Date.parse('2026-11-24T00:00:00Z')) {
-    return 'Outside refund period (before 24 Nov 2026)'
+  if (Date.parse(tx.created_at) < Date.parse('2026-11-20T00:00:00Z')) {
+    return 'Outside refund period (before 20 Nov 2026)'
   }
   const reason: Record<string, string> = {
     legacy_full_refund: 'Older refund needs admin completion',
@@ -122,8 +122,6 @@ export default function PurchasesPage() {
   const [exportedPaste, setExportedPaste] = useState<string | null>(null)
   const [review,        setReview]        = useState<{ tx: Transaction; refund: Transaction['order_refunds'][number] } | null>(null)
   const [reviewQuote,   setReviewQuote]   = useState<{ total: number; alreadyCredited: number; remaining: number; parentRemaining: number } | null>(null)
-  const [reviewNote,    setReviewNote]    = useState('')
-  const [verified,      setVerified]      = useState(false)
 
   const showToast = (msg: string, ok = true) => {
     setToast({ msg, ok })
@@ -173,8 +171,6 @@ export default function PurchasesPage() {
       const { data } = await adminApi.refundQuote(tx.id, refund.id)
       setReviewQuote(data)
       setReview({ tx, refund })
-      setReviewNote('')
-      setVerified(false)
     } catch (error: unknown) {
       showToast(error instanceof Error ? error.message : 'Could not calculate the refund.', false)
     } finally {
@@ -186,17 +182,14 @@ export default function PurchasesPage() {
     if (!review || !reviewQuote || acting) return
     const { remaining, parentRemaining } = reviewQuote
     if (!Number.isFinite(remaining) || remaining < 0 || !Number.isFinite(parentRemaining)
-      || parentRemaining < 0 || reviewNote.trim().length < 10 || !verified) {
-      showToast('Check the refund amounts and provide a confirmation note.', false)
+      || parentRemaining < 0) {
+      showToast('The refund amounts are invalid. Refresh and request a new quote.', false)
       return
     }
-    const sellerId = review.tx.sub_agent_id ?? review.tx.agent_id
-    const effect = `Credit GH₵${remaining.toFixed(2)} to seller ${sellerId}'s wallet and deduct GH₵${parentRemaining.toFixed(2)} from the parent agent?`
-    if (!window.confirm(`${effect}\n\nOrder ${review.tx.id}\nMhany order ${review.refund.provider_order_id}`)) return
     setActing(true)
     try {
       const { message } = await adminApi.resolveRefund(review.tx.id, review.refund.id, {
-        note: reviewNote.trim(), remaining, parentRemaining,
+        remaining, parentRemaining,
       })
       setReview(null)
       setLoading(true)
@@ -324,19 +317,13 @@ export default function PurchasesPage() {
               Seller wallet credit: GH₵{Number(reviewQuote.remaining).toFixed(2)}<br />
               Parent wallet deduction: GH₵{Number(reviewQuote.parentRemaining).toFixed(2)}
             </p>
-            <label style={{ display: 'block', marginTop: 16, fontSize: 13 }}>
-              Confirmation note (at least 10 characters)
-              <textarea value={reviewNote} onChange={event => setReviewNote(event.target.value)} maxLength={500} disabled={acting} rows={3}
-                placeholder="Record the reason for this refund"
-                style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: 10, background: COLORS.bg, color: COLORS.white, border: `1px solid ${COLORS.border}`, borderRadius: 8 }} />
-            </label>
-            <label style={{ display: 'flex', gap: 8, marginTop: 16, fontSize: 13 }}>
-              <input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} disabled={acting} />
-              I confirmed Mhany refunded this order and the seller received their original profit.
-            </label>
+            <p style={{ color: COLORS.muted, fontSize: 13 }}>
+              Confirm Mhany refunded this order and the seller received their original profit.
+              Credit the seller&apos;s wallet and deduct any parent margin shown above?
+            </p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 20 }}>
-              <button type="button" disabled={acting || !verified} onClick={resolveReview}>Refund seller</button>
-              <button type="button" disabled={acting} onClick={() => setReview(null)}>Cancel</button>
+              <button type="button" disabled={acting} onClick={resolveReview}>Yes, refund seller</button>
+              <button type="button" disabled={acting} onClick={() => setReview(null)}>No, cancel</button>
             </div>
           </div>
         </div>
@@ -460,7 +447,7 @@ export default function PurchasesPage() {
               <tbody>
                 {transactions.map((tx, i) => {
                   const currentRefund = tx.order_refunds?.find(refund => refund.state === 'refunded' && refund.provider_order_id === tx.mhany_order_id)
-                  const eligible = Date.parse(tx.created_at) >= Date.parse('2026-11-24T00:00:00Z') && (tx.sub_agent_id || tx.agent_id)
+                  const eligible = Date.parse(tx.created_at) >= Date.parse('2026-11-20T00:00:00Z') && (tx.sub_agent_id || tx.agent_id)
                   return (
                   <tr key={tx.id}
                     style={{ background: i % 2 === 0 ? 'transparent' : `${COLORS.border}18`, transition: 'background 0.15s' }}
