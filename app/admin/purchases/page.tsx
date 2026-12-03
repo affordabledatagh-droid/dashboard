@@ -39,6 +39,26 @@ function formatDate(iso: string) {
     + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 }
 
+function refundStatus(tx: Transaction, refund: Transaction['order_refunds'][number] | undefined) {
+  if (!refund) return 'Refund record unavailable; contact support'
+  if (refund.settlement_status === 'credited') {
+    const label = refund.resolution_action === 'already_credited' ? 'Previously credited' : 'Wallet credited'
+    return `${label} GH₵${Number(refund.amount).toFixed(2)}`
+  }
+  if (Date.parse(tx.created_at) < Date.parse('2026-11-24T00:00:00Z')) {
+    return 'Outside refund period (before 24 Nov 2026)'
+  }
+  const reason: Record<string, string> = {
+    legacy_full_refund: 'Older refund needs admin completion',
+    insufficient_parent_balance: 'Parent wallet balance too low',
+    missing_provider_amount: 'Provider refund amount needs verification',
+    invalid_price_snapshot: 'Purchase pricing needs review',
+  }
+  const detail = reason[refund.review_reason ?? ''] ?? 'Seller wallet credit needs review'
+  const credited = Number(refund.credited_amount)
+  return credited > 0 ? `${detail} · GH₵${credited.toFixed(2)} already credited` : detail
+}
+
 function gbValue(dataSize: string | undefined): number {
   if (!dataSize) return 0
   return parseFloat(dataSize) || 0
@@ -427,17 +447,21 @@ export default function PurchasesPage() {
             <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '600px' }}>
               <thead>
                 <tr style={{ background: COLORS.bg }}>
-                  {['Date & Time', 'Phone', 'Network', 'Package', 'Amount', 'Status'].map(h => (
+                  {['Date & Time', 'Phone', 'Network', 'Package', 'Amount', 'Status', ...(tab === 'refunded' ? ['Action'] : [])].map(h => (
                     <th key={h} style={{
-                      padding: '10px 14px', textAlign: 'left', fontSize: '11px', fontWeight: 700,
+                      padding: '10px 14px', textAlign: h === 'Action' ? 'right' : 'left', fontSize: '11px', fontWeight: 700,
                       color: COLORS.muted, textTransform: 'uppercase', letterSpacing: '0.06em',
                       whiteSpace: 'nowrap', borderBottom: `1px solid ${COLORS.border}`,
+                      ...(h === 'Action' ? { position: 'sticky', right: 0, background: COLORS.bg, zIndex: 1 } : {}),
                     }}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {transactions.map((tx, i) => (
+                {transactions.map((tx, i) => {
+                  const currentRefund = tx.order_refunds?.find(refund => refund.state === 'refunded' && refund.provider_order_id === tx.mhany_order_id)
+                  const eligible = Date.parse(tx.created_at) >= Date.parse('2026-11-24T00:00:00Z') && (tx.sub_agent_id || tx.agent_id)
+                  return (
                   <tr key={tx.id}
                     style={{ background: i % 2 === 0 ? 'transparent' : `${COLORS.border}18`, transition: 'background 0.15s' }}
                     onMouseEnter={e => (e.currentTarget.style.background = `${COLORS.blue}10`)}
@@ -465,18 +489,9 @@ export default function PurchasesPage() {
                       <OrderBadge status={tx.order_status} />
                       {tx.order_status === 'refunded' && (
                         <div style={{ color: COLORS.muted, fontSize: 11, marginTop: 4 }}>
-                          {tx.order_refunds?.find(refund => refund.state === 'refunded')?.settlement_status === 'credited'
-                            ? `${tx.order_refunds.find(refund => refund.state === 'refunded')?.resolution_action === 'already_credited' ? 'Previously credited' : 'Wallet credited'} GH₵${Number(tx.order_refunds.find(refund => refund.state === 'refunded')?.amount).toFixed(2)}`
-                            : tx.order_refunds?.some(refund => refund.state === 'refunded' && refund.provider_order_id === tx.mhany_order_id)
-                              ? 'Refund awaiting completion'
-                              : 'Refund record unavailable; contact support'}
+                          {refundStatus(tx, currentRefund)}
                         </div>
                       )}
-                      {tx.order_status === 'refunded' && Date.parse(tx.created_at) >= Date.parse('2026-11-24T00:00:00Z') && (tx.sub_agent_id || tx.agent_id) && tx.order_refunds?.filter(refund => refund.state === 'refunded' && refund.settlement_status === 'review' && refund.provider_order_id === tx.mhany_order_id).map(refund => (
-                        <button key={refund.id} type="button" disabled={busy} onClick={() => openReview(tx, refund)} style={{ marginTop: 6 }}>
-                          Refund seller
-                        </button>
-                      ))}
                       {tx.order_refunds?.filter(refund => refund.resolved_at).map(refund => (
                         <div key={refund.id} style={{ color: COLORS.muted, fontSize: 11, marginTop: 4, overflowWrap: 'anywhere' }}>
                           Reviewed by {refund.resolved_by} on {formatDate(refund.resolved_at!)}: {refund.resolution_note}
@@ -494,8 +509,22 @@ export default function PurchasesPage() {
                         </div>
                       )}
                     </td>
+                    {tab === 'refunded' && (
+                      <td style={{ padding: '12px 14px', borderBottom: `1px solid ${COLORS.border}`, textAlign: 'right', position: 'sticky', right: 0, background: COLORS.surface }}>
+                        {eligible && currentRefund?.settlement_status === 'review' && (
+                          <button type="button" disabled={busy} onClick={() => openReview(tx, currentRefund)} style={{
+                            padding: '8px 12px', borderRadius: 8, border: `1px solid ${COLORS.blue}`,
+                            background: `${COLORS.blue}18`, color: COLORS.blueLight, fontSize: 12, fontWeight: 700,
+                            cursor: busy ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap',
+                          }}>
+                            Refund seller
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           </div>
