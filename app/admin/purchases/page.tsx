@@ -202,6 +202,22 @@ export default function PurchasesPage() {
     }
   }
 
+  const sendOrder = async (tx: Transaction) => {
+    if (busy) return
+    if (!window.confirm(`Send this order to Mhany for ${tx.phone_number}?\n\nConfirm it has not already been submitted. If the network is held, it will remain queued.`)) return
+    setActing(true)
+    try {
+      const { message } = await adminApi.sendOrder(tx.id)
+      showToast(message)
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not confirm submission. Check Mhany before retrying.', false)
+    } finally {
+      setLoading(true)
+      setRefresh(value => value + 1)
+      setActing(false)
+    }
+  }
+
   const handleExportAndProcess = async () => {
     if (busy || !transactions.length || protectedOrders) return
     setActing(true)
@@ -434,7 +450,7 @@ export default function PurchasesPage() {
             <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '600px' }}>
               <thead>
                 <tr style={{ background: COLORS.bg }}>
-                  {['Date & Time', 'Phone', 'Network', 'Package', 'Amount', 'Status', ...(tab === 'refunded' ? ['Action'] : [])].map(h => (
+                  {['Date & Time', 'Phone', 'Network', 'Package', 'Amount', 'Status', ...(['placed', 'refunded'].includes(tab) ? ['Action'] : [])].map(h => (
                     <th key={h} style={{
                       padding: '10px 14px', textAlign: h === 'Action' ? 'right' : 'left', fontSize: '11px', fontWeight: 700,
                       color: COLORS.muted, textTransform: 'uppercase', letterSpacing: '0.06em',
@@ -448,6 +464,7 @@ export default function PurchasesPage() {
                 {transactions.map((tx, i) => {
                   const currentRefund = tx.order_refunds?.find(refund => refund.state === 'refunded' && refund.provider_order_id === tx.mhany_order_id)
                   const eligible = Date.parse(tx.created_at) >= Date.parse('2026-11-20T00:00:00Z') && (tx.sub_agent_id || tx.agent_id)
+                  const sendBlocked = !!tx.mhany_order_id || ['sending', 'sent', 'uncertain'].includes(tx.fulfillment_dispatch ?? '')
                   return (
                   <tr key={tx.id}
                     style={{ background: i % 2 === 0 ? 'transparent' : `${COLORS.border}18`, transition: 'background 0.15s' }}
@@ -496,9 +513,18 @@ export default function PurchasesPage() {
                         </div>
                       )}
                     </td>
-                    {tab === 'refunded' && (
+                    {(tab === 'placed' || tab === 'refunded') && (
                       <td style={{ padding: '12px 14px', borderBottom: `1px solid ${COLORS.border}`, textAlign: 'right', position: 'sticky', right: 0, background: COLORS.surface }}>
-                        {eligible && currentRefund?.settlement_status === 'review' && (
+                        {tab === 'placed' && (
+                          <button type="button" disabled={busy || sendBlocked}
+                            onClick={() => sendOrder(tx)} title={sendBlocked ? 'Check Mhany before taking action' : undefined}
+                            style={{ padding: '8px 12px', borderRadius: 8, border: `1px solid ${COLORS.blue}`,
+                              background: `${COLORS.blue}18`, color: COLORS.blueLight, fontSize: 12, fontWeight: 700,
+                              cursor: busy || sendBlocked ? 'not-allowed' : 'pointer', opacity: busy || sendBlocked ? 0.5 : 1, whiteSpace: 'nowrap' }}>
+                            Send to Mhany
+                          </button>
+                        )}
+                        {tab === 'refunded' && eligible && currentRefund?.settlement_status === 'review' && (
                           <button type="button" disabled={busy} onClick={() => openReview(tx, currentRefund)} style={{
                             padding: '8px 12px', borderRadius: 8, border: `1px solid ${COLORS.blue}`,
                             background: `${COLORS.blue}18`, color: COLORS.blueLight, fontSize: 12, fontWeight: 700,

@@ -230,6 +230,7 @@ export const adminApi = {
     if (search) params.set('search', search)
     return request<{ data: AdminOrder[]; total: number; page: number; pageSize: number }>(`/orders/admin/transactions?${params}`)
   },
+  sendOrder: (id: string) => request<{ message: string }>(`/orders/admin/transactions/${encodeURIComponent(id)}/send`, json('POST')),
   refundQuote: (transactionId: string, refundId: string) => request<{
     data: { total: number; alreadyCredited: number; remaining: number; parentRemaining: number }
   }>(`/orders/admin/transactions/${encodeURIComponent(transactionId)}/refunds/${encodeURIComponent(refundId)}/quote`),
