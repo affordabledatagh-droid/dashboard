@@ -45,8 +45,8 @@ function refundStatus(tx: Transaction, refund: Transaction['order_refunds'][numb
     const label = refund.resolution_action === 'already_credited' ? 'Previously credited' : 'Wallet credited'
     return `${label} GH₵${Number(refund.amount).toFixed(2)}`
   }
-  if (Date.parse(tx.created_at) < Date.parse('2026-11-20T00:00:00Z')) {
-    return 'Outside refund period (before 20 Nov 2026)'
+  if (Date.parse(tx.created_at) < Date.parse('2026-11-01T00:00:00Z')) {
+    return 'Outside refund period (before 1 Nov 2026)'
   }
   const reason: Record<string, string> = {
     legacy_full_refund: 'Older refund needs admin completion',
@@ -351,7 +351,7 @@ export default function PurchasesPage() {
               <tbody>
                 {transactions.map((tx, i) => {
                   const currentRefund = tx.order_refunds?.find(refund => refund.state === 'refunded' && refund.provider_order_id === tx.mhany_order_id)
-                  const eligible = Date.parse(tx.created_at) >= Date.parse('2026-11-20T00:00:00Z') && (tx.sub_agent_id || tx.agent_id)
+                  const eligible = Date.parse(tx.created_at) >= Date.parse('2026-11-01T00:00:00Z') && (tx.sub_agent_id || tx.agent_id)
                   const sendBlocked = !!tx.mhany_order_id || ['sending', 'sent'].includes(tx.fulfillment_dispatch ?? '')
                   return (
                   <tr key={tx.id}
